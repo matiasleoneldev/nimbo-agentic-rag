@@ -28,9 +28,11 @@
 ## Decisions
 
 1. **Labels are made on echo runs, not on the source runs.** For each row to label, `queue` creates a golden-set example and labels a run of that example.
-   - The example's inputs are a frozen copy of what the judge receives: `question`, `turns`, `language`, `expectation`, `answer`, `sources` and `cited_documents`. Its outputs start empty. Its metadata holds the source experiment, the source run id and the eval example's name.
+   - The example's inputs are a frozen copy of what the judge receives: `question`, `turns`, `language`, `expectation`, `answer`, `sources` and `cited_documents`. Its outputs start empty. Its metadata holds the source experiment, the source run id, the eval example's name and the row's group of decision 4 (`a`, `b` or `c`, from the run-id file; added 2026-12-13, because groups (b) and (c) come from the same experiments and cannot be told apart otherwise).
    - `queue` then runs `client.evaluate` on those examples with an echo target and no evaluators. The echo target returns `answer`, `sources` and `cited_documents` from the inputs, with no OpenAI call. The resulting runs are added to the queue.
    - An echo run has no feedback, so the labeler cannot see a judge's verdict, and its inputs include the expectation and the language, which the source run does not carry.
+   - The metadata is written only after the echo runs exist (2026-12-13). LangSmith copies an example's metadata onto each run created for it as `ls_example_*` fields, when the run is created, and the queue's "View Item" shows them. A group `b` there would tell the labeler that the judge failed the row. Metadata added later is not copied.
+   - Each example's id is derived from its source run id (`uuid5`), so `queue` can run again after stopping halfway. It skips finished rows, queues unlabeled examples that are not in the queue yet, and writes missing metadata.
    - Alternative: queue the source runs directly. Rejected. Those runs already carry the judges' feedback, which the queue view may show (blindness at risk). Their inputs also lack the expectation, so the labeler would grade against something they cannot see.
    - Cost: one trace per queued row, with no model calls.
 
@@ -42,8 +44,9 @@
    - Alternative: booleans with "not applicable" in the note. Rejected, because a note cannot be counted.
 
 3. **`backend/evals/judge_golden.py`, run as `python -m evals.judge_golden <command>`.** The golden set dataset is `support-chat-judge-golden`. The queues are `judge-golden` and `judge-golden-recheck`. There are three commands:
-   - `queue --runs <file>`: reads a text file of source run ids and creates the examples and echo runs of decision 1. It skips runs that are already in the golden set (source run id in the metadata), creates the rubric configs and the queue when they are missing, and adds the echo runs to `judge-golden`.
+   - `queue --runs <file>`: reads a text file with one source run per line, `<source experiment> <run id> <group>`, and creates the examples and echo runs of decision 1. It skips runs that are already in the golden set (source run id in the metadata), creates the rubric configs and the queue when they are missing, and adds the echo runs to `judge-golden`.
    - `queue --recheck N`: picks N labeled examples at random, runs the echo target on them again as a new experiment, and adds those runs to `judge-golden-recheck`. Labels live on runs, so the recheck labels never overwrite the first ones.
+     - The echo runs are made on copies of the examples, in the dataset `support-chat-judge-golden-recheck`, with only their inputs: no labels and no metadata. The run's example, which the queue may show, would otherwise carry the first labels and the group. Each copy's id is derived from the original's id, so `export` maps it back. (2026-12-13)
    - `export`: reads the human feedback of every run in both queues, one run at a time.
      - From `judge-golden`, it writes the labels as the example's outputs: one value per criterion (`pass`, `fail`, `n/a` or `unsure`) plus `note`. Rows that are not fully labeled are reported and skipped. Examples that already have labels are left as they are, so a fixed label (decision 9) is never overwritten.
      - From `judge-golden-recheck`, it prints the self-agreement per criterion against the stored labels.
@@ -61,10 +64,12 @@
    - (c) For each of the 48 eval examples, one 817ba007 row on which every judge criterion passes, chosen at random.
    - Answers with identical text are kept once. That gives about 80 to 100 rows, of which (c) are rows on which the judges agreed (proposal.md).
    - The script and the file are not committed. The design records the counts per group.
+   - Each line of the file names the source experiment, the run id and the group (2026-12-13). The group is what `check` reports by. The experiment is there because `read_run` is deprecated and `client.runs.query()` / `retrieve()` need the run's project (Spike findings, (e)).
 
 5. **The judge prompt version is a hash.**
    - The fixed text of the judge prompt moves into a module constant, `JUDGE_PROMPT`, a format string. Only its arguments change per row, and the rendered prompt must stay the same character for character.
    - `JUDGE_PROMPT_VERSION` is the first 8 hex digits of the SHA-256 of `JUDGE_PROMPT` plus `json.dumps(Verdict.model_json_schema(), sort_keys=True)`.
+   - The text that only some rows get is also a constant, and it goes into the hash too: `EARLIER_QUESTIONS`, `CITED_DOCUMENTS` and `CITED_DOCUMENT`. Otherwise a change to it would leave the version unchanged. (Decided 2026-12-13.)
    - The run metadata becomes `judge: {model, reasoning_effort, prompt_version}`.
    - Alternative: a date written by hand. Rejected, because nothing forces anyone to update it.
    - Alternative: hashing the source of `make_judge`. Rejected, because a formatting change would change the version.
@@ -101,3 +106,16 @@
 
 - The golden set and the queues are additive. Rollback is deleting `judge_golden.py`, `LABELING.md` and the test, and dropping `prompt_version` from the metadata. The LangSmith dataset and queues can stay.
 - `JUDGE_PROMPT` must render the same prompt as today. Task 2.1 checks this on one row before anything is labeled, so the current judge's history stays comparable.
+
+## Spike findings
+
+Run 2026-12-13 on `langsmith` 0.14.4, with probe-only names, all deleted afterwards (deleting the dataset also deleted its echo experiment).
+
+- (a) Pass. `create_feedback_config` made 5 categorical keys (Pass 1, Fail 0, Not applicable 2, Unsure 3) and a freeform key, and a second identical call did not fail.
+- (b) Pass. `create_annotation_queue(rubric_items=[...])` built a queue whose rubric showed the 6 keys in the UI, and the author labeled the rows through it. The rubric items take `is_required`.
+- (c) Pass. The author labeled 3 echo rows (answers, conversations, small talk) from the queue view, and the echo runs had no feedback (`feedback_stats` empty). Two findings for `queue`:
+  - The runs that `client.evaluate` returns have `session_id = None`, so the queue key needs the experiment's id from `read_project(project_name=experiment_name)`.
+  - `add_runs_to_annotation_queue(run_ids=...)` is deprecated after 2027-01-31, so `queue` uses `runs=[{run_id, session_id, start_time}]`.
+- (d) Pass. `list_feedback(run_ids=[one run])` reads each label back. For a categorical key, `value` holds the category label (`Pass`, `Not applicable`) and `score` its number. For the freeform note, the text is in `comment`, and `score` and `value` are `None`. Calling `list_runs_from_annotation_queue` with no status lists only unreviewed runs (0 once all were labeled), so `export` asks for `status="completed"`.
+- (e) Works. `client.runs.query()` is async and defaults `min_start_time` to one day ago, so it needs an explicit lower bound. With one, it returned the same 75 root runs as `list_runs`. New code uses it.
+- (f) Pass. An output (`grounded: pass`) and metadata fields (`relabeled_after_check: true`, `relabeled_on`) edited in the dataset UI were read back by `list_examples`, and the boolean stayed a boolean.

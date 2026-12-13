@@ -9,6 +9,8 @@ and run again; new examples (by name) are added.
 """
 
 import argparse
+import hashlib
+import json
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -538,6 +540,33 @@ class Verdict(BaseModel):
     meets_expectation: bool = Field(description="Satisfies the stated expectation.")
 
 
+# The judge prompt's fixed text; only its arguments change per row.
+JUDGE_PROMPT = (
+    "You grade answers of a help-center chatbot for Nimbo, a fictional payments company.\n"
+    "{earlier_questions}"
+    "Question: {question}\n"
+    "Expected language: {language}\n"
+    "Expectation: {expectation}\n"
+    "Answer:\n{answer}\n"
+    "Cited sources: {sources}"
+    "{cited_documents}"
+)
+# The parts only some rows get (conversations, cited documents).
+EARLIER_QUESTIONS = "Earlier questions: {turns}\n"
+CITED_DOCUMENTS = "\nCited documents:\n{documents}"
+CITED_DOCUMENT = '<document id="{id}">\n{text}\n</document>'
+# Changes whenever the prompt or the Verdict schema does, so experiments can be told apart.
+JUDGE_PROMPT_VERSION = hashlib.sha256(
+    (
+        JUDGE_PROMPT
+        + EARLIER_QUESTIONS
+        + CITED_DOCUMENTS
+        + CITED_DOCUMENT
+        + json.dumps(Verdict.model_json_schema(), sort_keys=True)
+    ).encode()
+).hexdigest()[:8]
+
+
 # Calibrated against gpt-4.1-mini on 2026-11-24 (change switch-eval-judge-gpt-6-luna).
 JUDGE_MODEL = "gpt-6-luna"
 # None for non-reasoning models. gpt-6-luna defaults to `medium`, so it needs an explicit value.
@@ -548,8 +577,8 @@ def _cited_documents_block(documents: list[dict[str, str]]) -> str:
     """The cited documents' text, in the agent's format; empty keeps the prompt as it was."""
     if not documents:
         return ""
-    blocks = "\n\n".join(f'<document id="{d["id"]}">\n{d["text"]}\n</document>' for d in documents)
-    return f"\nCited documents:\n{blocks}"
+    blocks = "\n\n".join(CITED_DOCUMENT.format(id=d["id"], text=d["text"]) for d in documents)
+    return CITED_DOCUMENTS.format(documents=blocks)
 
 
 def make_judge(
@@ -565,14 +594,17 @@ def make_judge(
             model=model, reasoning_effort=reasoning_effort, use_responses_api=False
         ).with_structured_output(Verdict)
         verdict = judge_model.invoke(
-            "You grade answers of a help-center chatbot for Nimbo, a fictional payments company.\n"
-            + (f"Earlier questions: {inputs['turns']}\n" if inputs.get("turns") else "")
-            + f"Question: {inputs['question']}\n"
-            f"Expected language: {reference_outputs['language']}\n"
-            f"Expectation: {reference_outputs['expectation']}\n"
-            f"Answer:\n{outputs['answer']}\n"
-            f"Cited sources: {outputs['sources']}"
-            + _cited_documents_block(outputs.get("cited_documents") or [])
+            JUDGE_PROMPT.format(
+                earlier_questions=(
+                    EARLIER_QUESTIONS.format(turns=inputs["turns"]) if inputs.get("turns") else ""
+                ),
+                question=inputs["question"],
+                language=reference_outputs["language"],
+                expectation=reference_outputs["expectation"],
+                answer=outputs["answer"],
+                sources=outputs["sources"],
+                cited_documents=_cited_documents_block(outputs.get("cited_documents") or []),
+            )
         )
         assert isinstance(verdict, Verdict)
         return {
@@ -706,7 +738,11 @@ def main() -> None:
             "chat_reasoning_effort": settings.chat_reasoning_effort,
             "embeddings": settings.embedding_model,
         },
-        "judge": {"model": JUDGE_MODEL, "reasoning_effort": JUDGE_REASONING_EFFORT},
+        "judge": {
+            "model": JUDGE_MODEL,
+            "reasoning_effort": JUDGE_REASONING_EFFORT,
+            "prompt_version": JUDGE_PROMPT_VERSION,
+        },
     }
     effort = f"-{settings.chat_reasoning_effort}" if settings.chat_reasoning_effort else ""
     prefix = (
