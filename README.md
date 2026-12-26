@@ -98,7 +98,7 @@ poetry run python -m evals.judge_golden export
 poetry run python -m evals.judge_golden check
 ```
 
-- `queue --runs <file>` reads one source run per line, `<source experiment> <run id> <group>` (group `a`, `b` or `c`, as in `openspec/changes/add-judge-golden-set/design.md`). It copies each run into the golden set and queues an echo run of it for labeling. That is one trace per row, with no OpenAI call. Runs already in the golden set are skipped.
+- `queue --runs <file>` reads one source run per line, `<source experiment> <run id> <group>` (group `a`, `b` or `c`, as in `openspec/changes/archive/2026-12-26-add-judge-golden-set/design.md`). It copies each run into the golden set and queues an echo run of it for labeling. That is one trace per row, with no OpenAI call. Runs already in the golden set are skipped.
 - `queue --recheck N` queues N labeled examples again in `judge-golden-recheck`. This is the self-consistency recheck that LABELING.md describes.
 - `export` writes the finished labels to the examples. It never overwrites an example that already has labels, and it prints the recheck's self-agreement.
 - `check` runs the judge of `run_evals.py` on the labeled examples, at one OpenAI call per example. `--model` and `--effort` try a candidate. It prints the agreement with the labels, the false passes and the false fails, per criterion and per group, with the `grounded` false passes and every disagreement listed apart.
