@@ -34,7 +34,11 @@ A criterion that cannot be decided without an earlier answer (which the judge ne
   - On an answer whose expected language is not Spanish, `voseo` is **Not applicable**, never Pass. (2026-11-25)
 - **plain_text**: no Markdown or HTML markup.
   - Lines starting with `•` bullets or `1.` numbers are plain text. (2026-11-25)
+  - So are lines starting with a `- ` hyphen. (2026-12-26, from the author's labels)
 - **meets_expectation**: the answer satisfies the row's expectation.
+  - When the expectation asks for steps "as separate lines", steps given together in one paragraph fail. (2026-11-24, in the `switch-eval-judge-gpt-6-luna` calibration; added here 2026-12-26)
+  - An answer that leaves out something the expectation states fails, even when the rest is right. "A minimum that depends on the country" does not give the minimums. (2026-12-26)
+  - Something the expectation does not ask for does not fail this criterion, even when the documents have it. (2026-12-26)
 
 ## Fixing a label after a check (2026-12-13)
 

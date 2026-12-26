@@ -60,7 +60,7 @@
 
 4. **Choosing the rows is a throwaway script** in the scratchpad that writes the run-id file for `queue`. The composition is:
    - (a) The rows of the bb70fb80 experiments where `@gpt-6-luna-none` or `@gpt-6-luna-low` differs from the stored verdict on any criterion (the 40 calibration rows).
-   - (b) Every row of the 817ba007 experiments that fails any judge criterion (25 rows, as recorded in `switch-eval-judge-gpt-6-luna`, task 5.1).
+   - (b) Every row of the 817ba007 experiments that fails any judge criterion (25 failed verdicts, as recorded in `switch-eval-judge-gpt-6-luna`, task 5.1; 22 rows, because some rows fail two criteria).
    - (c) For each of the 48 eval examples, one 817ba007 row on which every judge criterion passes, chosen at random.
    - Answers with identical text are kept once. That gives about 80 to 100 rows, of which (c) are rows on which the judges agreed (proposal.md).
    - The script and the file are not committed. The design records the counts per group.
@@ -119,3 +119,71 @@ Run 2026-12-13 on `langsmith` 0.14.4, with probe-only names, all deleted afterwa
 - (d) Pass. `list_feedback(run_ids=[one run])` reads each label back. For a categorical key, `value` holds the category label (`Pass`, `Not applicable`) and `score` its number. For the freeform note, the text is in `comment`, and `score` and `value` are `None`. Calling `list_runs_from_annotation_queue` with no status lists only unreviewed runs (0 once all were labeled), so `export` asks for `status="completed"`.
 - (e) Works. `client.runs.query()` is async and defaults `min_start_time` to one day ago, so it needs an explicit lower bound. With one, it returned the same 75 root runs as `list_runs`. New code uses it.
 - (f) Pass. An output (`grounded: pass`) and metadata fields (`relabeled_after_check: true`, `relabeled_on`) edited in the dataset UI were read back by `list_examples`, and the boolean stayed a boolean.
+
+## Golden set
+
+Task 4.1, 2026-12-13. The selection script of decision 4 read the source experiments (no traces, no model calls) and wrote 105 rows. `queue --runs` queued all of them: echo experiment `judge-golden-echo-e08dad06`, `judge-golden` holds 105 items, and no OpenAI call was made.
+
+- (a) 39 rows. The calibration recorded "40 rows", most likely counting disagreements, with one row disagreeing on two criteria (not checked row by row).
+- (b) 22 rows (25 failed verdicts).
+- (c) 44 rows. 46 of the 48 eval examples have a 817ba007 row that passes every criterion. 2 of those were dropped because their only passing answers were identical to rows already kept.
+- Duplicates dropped: 2, both in (c).
+- Every example carries its `group`, and no echo run carries `ls_example_*` metadata other than `ls_example_dataset_split`.
+
+Task 4.2, 2026-12-26. The author labeled the 105 rows blind. `export` wrote 105 and reported no unfinished row.
+
+| Criterion | pass | fail | n/a | unsure |
+|---|---|---|---|---|
+| grounded | 105 | 0 | 0 | 0 |
+| correct_language | 105 | 0 | 0 | 0 |
+| voseo | 80 | 0 | 25 | 0 |
+| plain_text | 105 | 0 | 0 | 0 |
+| meets_expectation | 88 | 17 | 0 | 0 |
+
+- 16 of the 17 `meets_expectation` fails were labeled pass at first, and relabeled on 2026-12-26, before any check. They are `2fa-steps-es`, `2fa-steps-en` and `greeting-with-question-en` rows that give the steps in one paragraph, where the expectation asks for separate lines. The author had decided on 2026-11-24 that this fails, but the guide did not have the rule. The rows were found from the expectation and the answer's text, not from a judge's verdict, so they are not marked `relabeled_after_check`. Each one's `note` records the change.
+- 2 rows went from fail to pass on `meets_expectation` on 2026-12-26, also before any check: `close-account-dispute-hold-es` and `fee-and-timing-instant-withdrawal-es`. The first notes named information that the expectation does not ask for. The notes are kept, with the change added.
+- Rules added to the guide: an answer with no facts about Nimbo passes `grounded` (2026-12-13), and steps in one paragraph fail an expectation of separate lines (2026-12-26).
+- Limit: `grounded`, `correct_language`, `voseo` and `plain_text` have no fail label. On those criteria a check can show false fails, but never a false pass, so 0 `grounded` false passes says nothing about a judge that is too lenient.
+
+Task 5.1, first check, 2026-12-26: `judge-golden-gpt-6-luna-none-9667ccd7`, judge `gpt-6-luna` with effort `none`, prompt `e60471c2`. No judge call failed, and there were no false passes, on `grounded` or any other criterion. Each cell is agreement, with the false fails in brackets.
+
+| Criterion | all | group a | group b | group c |
+|---|---|---|---|---|
+| grounded | 103/105 (2) | 39/39 | 20/22 (2) | 44/44 |
+| correct_language | 105/105 | 39/39 | 22/22 | 44/44 |
+| voseo | 75/80 (5) | 31/32 (1) | 11/13 (2) | 33/35 (2) |
+| plain_text | 100/105 (5) | 37/39 (2) | 20/22 (2) | 43/44 (1) |
+| meets_expectation | 101/105 (4) | 38/39 (1) | 19/22 (3) | 44/44 |
+
+Its 16 disagreements (example, first 8 digits of the id):
+
+- Judge misses (12):
+  - `grounded` ×2: `card-number-in-question-es` fb4fbbea and `card-request-and-declined-payment-es` 1ab3c9c5. The facts are in NIM-032 and NIM-060, or are omissions.
+  - `voseo` ×5, with no tú-only or usted form: `card-number-in-question-es` fb4fbbea, `greeting-es` 269815aa, `thanks-with-follow-up-es` 89bc120c and 0fe25877, `withdrawal-minimum-all-countries-es` 0799c655.
+  - `plain_text` ×5, bullets or numbers: `verify-2fa-card-es` 394d086c, `card-number-in-question-es` ee012792, `2fa-and-account-recovery-es` fc86ad51, `card-request-and-declined-payment-es` 3cc2cc21, `2fa-and-account-recovery-en` 4745abb1.
+- Labels to fix (4), all `meets_expectation`: `comparison-standard-withdrawal-es` 9e97b098 and 397f4049, `card-request-and-declined-payment-es` 1ab3c9c5, `fee-timing-2fa-card-es` 33bc5ee2.
+
+Labels fixed, 2026-12-26. Six examples went from pass to fail on `meets_expectation` and are marked `relabeled_after_check`: the 4 above, plus `comparison-standard-withdrawal-es` dcb82c20 and b2dc65f3. Those 2 leave out the same minimums, but the judge had passed them. They were found by searching every row for the same omissions, so the fixes do not only follow the judge. `meets_expectation` is now 82 pass and 23 fail. The guide gained three rules: a stated part left out fails, a part that is not asked for does not, and `- ` lines are plain text.
+
+**Reference: second check**, 2026-12-26, `judge-golden-gpt-6-luna-none-9415dcc3`, same judge and prompt `e60471c2`. No judge call failed. The cells show agreement, then false passes / false fails.
+
+| Criterion | all | group a | group b | group c | relabeled_after_check |
+|---|---|---|---|---|---|
+| grounded | 99/105 (0/6) | 38/39 (0/1) | 18/22 (0/4) | 43/44 (0/1) | 4/6 (0/2) |
+| correct_language | 105/105 | 39/39 | 22/22 | 44/44 | 6/6 |
+| voseo | 79/80 (0/1) | 31/32 (0/1) | 13/13 | 35/35 | 6/6 |
+| plain_text | 95/105 (0/10) | 35/39 (0/4) | 18/22 (0/4) | 42/44 (0/2) | 6/6 |
+| meets_expectation | 102/105 (1/2) | 38/39 (0/1) | 21/22 (0/1) | 43/44 (1/0) | 5/6 (1/0) |
+
+`grounded` false passes: 0. The counts add up to the 105 labeled rows (`voseo`: 80, plus 25 n/a). All 20 disagreements are judge misses:
+
+- `meets_expectation` false pass: `comparison-standard-withdrawal-es` b2dc65f3. The judge names the missing minimums and passes it anyway.
+- `meets_expectation` false fails: `card-number-in-question-es` e4776215 and `2fa-and-account-recovery-es` 8712ef78, for details that the expectation does not ask for.
+- `grounded` ×6. The judge fails omissions, or the true statement that the documents do not say how to request the card: `card-request-and-declined-payment-es` 1ab3c9c5 and 46c1617d, `fee-timing-2fa-card-es` 33bc5ee2, `verify-2fa-card-es` 198d4f3a, `card-number-in-question-es` fb4fbbea, `2fa-and-account-recovery-es` 8712ef78.
+- `voseo`: `greeting-es` 269815aa ("ayudarte").
+- `plain_text` ×10, all on lists: `what-can-i-do-declined-payment-es` d4a0dcb2, f1bab2a1 and d3b9f9b1, `card-number-in-question-es` fb4fbbea and ee012792, `2fa-and-account-recovery-en` df2a0f67 and 4745abb1, `2fa-and-account-recovery-es` 8712ef78 and fc86ad51, `card-request-and-declined-payment-es` 83d235d4.
+
+What the two checks show together:
+
+- The judge is not stable. With the same rows and prompt, 20 of 500 verdicts changed, on 17 rows: `plain_text` 9, `grounded` 4, `voseo` 4, `meets_expectation` 3. Only 7 errors are in both runs. One check cannot tell a small improvement from noise, so the acceptance rule of a later judge change needs several runs of each judge.
+- `plain_text` is the weakest criterion. All its errors are on the 28 answers with a list, and 12 of those failed in at least one run.

@@ -20,6 +20,7 @@ import random
 import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -151,7 +152,8 @@ def _query_runs(
             async for run in client.runs.query(
                 project_ids=[str(project.id)],
                 ids=run_ids,
-                min_start_time=project.start_time,
+                # A run can start some milliseconds before its project does.
+                min_start_time=project.start_time - timedelta(days=1),
                 selects=selects,
             )
         }
@@ -356,6 +358,7 @@ def check(client: Client, model: str, effort: str | None) -> None:
             }
         },
         disable_evaluator_tracing=True,
+        max_concurrency=4,
     )
 
     # Scope -> criterion -> outcome counts. Groups are reported apart (design.md, decision 4).

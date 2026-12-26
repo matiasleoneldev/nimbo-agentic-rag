@@ -36,12 +36,12 @@ This change has no spec deltas (`skip_specs: true`). The golden set is eval tool
 
 ## 4. Building and labeling the golden set
 
-- [ ] 4.1 **Manual**: run the throwaway selection script of decision 4 and run `queue --runs` with its file. Record under a new `## Golden set` section in design.md the number of rows per group (a, b, c), the duplicates dropped and the echo experiment's name. Verify that the queue holds that many items and that no OpenAI call was made.
-- [ ] 4.2 **Manual**: label every row in `judge-golden`, blind, following `LABELING.md`. Add a rule to the guide before labeling each new kind of hard case. Then run `export`. Verify that `export` reports no unfinished row, and record under `## Golden set` the label counts per criterion (pass, fail, n/a, unsure) and the rules added to the guide.
+- [x] 4.1 **Manual**: run the throwaway selection script of decision 4 and run `queue --runs` with its file. Record under a new `## Golden set` section in design.md the number of rows per group (a, b, c), the duplicates dropped and the echo experiment's name. Verify that the queue holds that many items and that no OpenAI call was made.
+- [x] 4.2 **Manual**: label every row in `judge-golden`, blind, following `LABELING.md`. Add a rule to the guide before labeling each new kind of hard case. Then run `export`. Verify that `export` reports no unfinished row, and record under `## Golden set` the label counts per criterion (pass, fail, n/a, unsure) and the rules added to the guide.
 
 ## 5. Reference check of the current judge
 
-- [ ] 5.1 **Manual**: run `check` with the current judge (`gpt-6-luna`, `none`). Record under `## Golden set`, per criterion and per group:
+- [x] 5.1 **Manual**: run `check` with the current judge (`gpt-6-luna`, `none`). Record under `## Golden set`, per criterion and per group:
   - the agreement, the false passes and false fails, and the `grounded` false passes;
   - the experiment name and the prompt version;
   - every disagreement, marked as a judge miss or as a label to fix.
