@@ -20,7 +20,8 @@ import random
 import time
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
+from itertools import batched
 from pathlib import Path
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -129,15 +130,28 @@ def _queue_echo_runs(client: Client, examples: list[Example], queue: str) -> Non
         time.sleep(5)
     else:
         raise SystemExit(f"{results.experiment_name}: runs not uploaded yet; run `queue` again")
-    client.add_runs_to_annotation_queue(
-        queue_id,
-        runs=[
-            {"run_id": r.id, "session_id": project.id, "start_time": r.start_time}
-            for r in stored.values()
-        ],
-    )
-    queued = sum(1 for _ in client.list_runs_from_annotation_queue(queue_id))
+    _add_to_queue(client, queue_id, project.id, list(stored.values()))
+    queued = len(_queue_items(client, queue_id, "open"))
     print(f"{len(wanted)} echo runs of {results.experiment_name} added; {queue} holds {queued}")
+
+
+def _add_to_queue(client: Client, queue_id: UUID, project_id: UUID, runs: list[Any]) -> None:
+    async def add() -> None:
+        for batch in batched(runs, 100, strict=False):  # The API takes at most 100 items per call.
+            await client.annotation_queues.items.create(
+                str(queue_id),
+                items=[
+                    {
+                        "item_type": "RUN",
+                        "run_id": str(run.id),
+                        "project_id": str(project_id),
+                        "start_time": run.start_time,
+                    }
+                    for run in batch
+                ],
+            )
+
+    asyncio.run(add())
 
 
 def _query_runs(
@@ -161,12 +175,45 @@ def _query_runs(
     return asyncio.run(query())
 
 
+def _queue_items(
+    client: Client, queue_id: UUID, status: Literal["open", "archived"]
+) -> dict[UUID, UUID | None]:
+    """The queue's run ids with their example, or None when LangSmith no longer has the run.
+
+    `open` items still wait for a review; `archived` ones are reviewed.
+    """
+
+    async def read() -> dict[UUID, UUID | None]:
+        items = [
+            item
+            async for item in client.annotation_queues.items.list(
+                str(queue_id), status=status, item_type="RUN", page_size=100
+            )
+        ]
+        found: dict[UUID, UUID | None] = {UUID(item.run_id): None for item in items if item.run_id}
+        if not found:
+            return found
+        # An item carries only its run's keys, so the examples are read from the runs.
+        async for run in client.runs.query(
+            project_ids=list({item.project_id for item in items if item.project_id}),
+            ids=[str(run_id) for run_id in found],
+            min_start_time=min(
+                datetime.fromisoformat(item.start_time) for item in items if item.start_time
+            ),
+            selects=["ID", "REFERENCE_EXAMPLE_ID"],
+        ):
+            if run.reference_example_id:
+                found[UUID(str(run.id))] = UUID(str(run.reference_example_id))
+        return found
+
+    return asyncio.run(read())
+
+
 def _queued_examples(client: Client, queue_id: UUID) -> set[UUID | None]:
     """The examples whose echo runs are in the queue, labeled or not."""
-    # With no status, only unreviewed runs are listed (Spike findings, (d)).
-    unreviewed = client.list_runs_from_annotation_queue(queue_id)
-    reviewed = client.list_runs_from_annotation_queue(queue_id, status="completed")
-    return {run.reference_example_id for run in [*unreviewed, *reviewed]}
+    unreviewed = _queue_items(client, queue_id, "open")
+    reviewed = _queue_items(client, queue_id, "archived")
+    return {*unreviewed.values(), *reviewed.values()}
 
 
 def _example_id(key: str) -> UUID:
@@ -278,21 +325,18 @@ def _labels(client: Client, run_id: UUID) -> dict[str, str] | None:
 def export(client: Client) -> None:
     examples = {e.id: e for e in client.list_examples(dataset_name=DATASET)}
 
-    def name(example_id: UUID | None) -> str:
+    def name(run_id: UUID, example_id: UUID | None) -> str:
         example = examples.get(example_id) if example_id else None
-        return str((example.metadata or {}).get("name")) if example else str(example_id)
+        return str((example.metadata or {}).get("name")) if example else f"run {run_id}"
 
     queue_id = _queue_id(client, QUEUE)
     written = unchanged = 0
-    unfinished = [
-        name(r.reference_example_id) for r in client.list_runs_from_annotation_queue(queue_id)
-    ]
-    # Reviewed runs are only listed with status="completed" (Spike findings, (d)).
-    for run in client.list_runs_from_annotation_queue(queue_id, status="completed"):
-        example = examples.get(run.reference_example_id) if run.reference_example_id else None
-        labels = _labels(client, run.id)
+    unfinished = [name(*item) for item in _queue_items(client, queue_id, "open").items()]
+    for run_id, example_id in _queue_items(client, queue_id, "archived").items():
+        example = examples.get(example_id) if example_id else None
+        labels = _labels(client, run_id)
         if example is None or labels is None:
-            unfinished.append(name(run.reference_example_id))
+            unfinished.append(name(run_id, example_id))
         elif example.outputs:
             unchanged += 1  # Never overwrite: a label fixed after a check lives on the example.
         else:
@@ -306,11 +350,10 @@ def export(client: Client) -> None:
 
     agreement: dict[str, Counter[bool]] = defaultdict(Counter)
     originals = {_example_id(str(e.id)): e for e in examples.values()}
-    for run in client.list_runs_from_annotation_queue(
-        _queue_id(client, RECHECK_QUEUE), status="completed"
-    ):
-        example = originals.get(run.reference_example_id) if run.reference_example_id else None
-        labels = _labels(client, run.id)
+    recheck_id = _queue_id(client, RECHECK_QUEUE)
+    for run_id, example_id in _queue_items(client, recheck_id, "archived").items():
+        example = originals.get(example_id) if example_id else None
+        labels = _labels(client, run_id)
         if example is None or not example.outputs or labels is None:
             continue
         for criterion in CRITERIA:
